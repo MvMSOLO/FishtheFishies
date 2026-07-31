@@ -59,4 +59,38 @@ function RodData.getOrderedRods()
 	return ordered
 end
 
+-- Get all rods as a flat list with key included
+function RodData.getAllRods()
+	local ordered = RodData.getOrderedRods()
+	local flat = {}
+	for _, entry in ipairs(ordered) do
+		local r = entry.rod
+		table.insert(flat, {
+			key = entry.key,
+			name = r.name,
+			description = r.description,
+			price = r.price,
+			power = r.power,
+			luck = r.luck,
+			clickValue = r.clickValue,
+			image = "rbxassetid://14102041324", -- nice default fishing rod icon
+		})
+	end
+	return flat
+end
+
+-- Get rod by key or display name (fixes client rod detection)
+function RodData.GetByName(name)
+	if not name then return nil end
+	for key, rod in pairs(RodData.RODS) do
+		if key == name or rod.name == name then
+			-- Include the key in the returned rod table so caller knows which one it is
+			local copy = table.clone(rod)
+			copy.key = key
+			return copy
+		end
+	end
+	return nil
+end
+
 return RodData

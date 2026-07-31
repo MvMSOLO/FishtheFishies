@@ -97,13 +97,6 @@ function FishData.getSellValue(rarity, weight)
 end
 
 -- Get exclaim color for "!" indicator
-function FishData.getExclaimColor(rarity)
-	for _, r in ipairs(FishData.RARITIES) do
-		if r.name == rarity then return r.exclaimColor or r.color end
-	end
-	return Color3.fromRGB(255, 255, 255)
-end
-
 -- Get rarity color for UI
 function FishData.getRarityColor(rarity)
 	for _, r in ipairs(FishData.RARITIES) do
@@ -135,6 +128,26 @@ FishData.EXCLAIM_COLORS = {
 -- Get exclamation color for a given rarity
 function FishData.getExclaimColor(rarity)
 	return FishData.EXCLAIM_COLORS[rarity] or Color3.fromRGB(255, 255, 255)
+end
+
+-- Get all fish as a list of species tables
+function FishData.getAllFish()
+	local list = {}
+	for _, rarityInfo in ipairs(FishData.RARITIES) do
+		local rarity = rarityInfo.name
+		local speciesList = FishData.FISH[rarity]
+		if speciesList then
+			for _, name in ipairs(speciesList) do
+				table.insert(list, {
+					name = name,
+					rarity = rarity,
+					image = "rbxassetid://14102041324", -- default beautiful fish icon
+					description = string.format("A beautiful %s fish from the deep waters of FishTheFishies! This species is known for its distinct features and is categorized under %s rarity.", name, rarity),
+				})
+			end
+		end
+	end
+	return list
 end
 
 return FishData

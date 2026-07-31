@@ -1392,9 +1392,18 @@ end
 -- ============================================================
 -- 6. INVENTORY / EQUIPMENT UI
 -- ============================================================
+local ReplicatedStorage = game:GetService("ReplicatedStorage")
 local InventoryUI = {}
 InventoryUI.gui = nil
 InventoryUI.active = false
+InventoryUI.currentTab = "Fish"
+InventoryUI.data = {
+	inventory = {},
+	coins = 0,
+	equippedRod = "StarterRod",
+	ownedRods = {"StarterRod"},
+	stats = { totalCaught = 0, totalValue = 0, bestFish = nil }
+}
 
 function InventoryUI.Init()
 	if InventoryUI.gui then return end
@@ -1403,6 +1412,7 @@ function InventoryUI.Init()
 	InventoryUI.gui = sg
 
 	local overlay = Instance.new("Frame")
+	overlay.Name = "Overlay"
 	overlay.Size = UDim2.new(1, 0, 1, 0)
 	overlay.BackgroundColor3 = CONFIG.DarkOverlay
 	overlay.BackgroundTransparency = 0.7
@@ -1411,6 +1421,7 @@ function InventoryUI.Init()
 	overlay.Parent = sg
 
 	local main = Instance.new("Frame")
+	main.Name = "MainPanel"
 	main.Size = UDim2.new(0, 800, 0, 550)
 	main.Position = UDim2.new(0.5, -400, 0.5, -275)
 	main.AnchorPoint = Vector2.new(0.5, 0.5)
@@ -1459,12 +1470,12 @@ function InventoryUI.Init()
 	tabFrame.ZIndex = 11
 	tabFrame.Parent = main
 
-	local tabs = {"Fish", "Rods", "Bait", "Items"}
+	local tabs = {"Fish", "Rods", "Stats"}
 	local tabBtns = {}
 	for i, t in ipairs(tabs) do
 		local btn = Instance.new("TextButton")
-		btn.Size = UDim2.new(0, 90, 1, 0)
-		btn.Position = UDim2.new(0, (i-1) * 100, 0, 0)
+		btn.Size = UDim2.new(0, 110, 1, 0)
+		btn.Position = UDim2.new(0, (i-1) * 120, 0, 0)
 		btn.BackgroundColor3 = CONFIG.DarkPanel
 		btn.Text = t
 		btn.TextColor3 = CONFIG.Gray
@@ -1475,19 +1486,289 @@ function InventoryUI.Init()
 		btn.Parent = tabFrame
 		createCorner(btn, UDim.new(0, 8))
 		tabBtns[t] = btn
-	end
 
-	-- Content area
-	local content = Instance.new("Frame")
-	content.Size = UDim2.new(1, -40, 1, -120)
-	content.Position = UDim2.new(0, 20, 0, 100)
-	content.BackgroundTransparency = 1
-	content.ZIndex = 11
-	content.Parent = main
-	InventoryUI.content = content
+		btn.MouseButton1Click:Connect(function()
+			InventoryUI.currentTab = t
+			InventoryUI.RefreshGrid()
+			-- Update styles
+			for name, b in pairs(tabBtns) do
+				if name == t then
+					b.BackgroundColor3 = CONFIG.GradientPink
+					b.TextColor3 = CONFIG.White
+				else
+					b.BackgroundColor3 = CONFIG.DarkPanel
+					b.TextColor3 = CONFIG.Gray
+				end
+			end
+		end)
+	end
+	tabBtns["Fish"].BackgroundColor3 = CONFIG.GradientPink
+	tabBtns["Fish"].TextColor3 = CONFIG.White
+
+	-- Content scroll area
+	local scroll = Instance.new("ScrollingFrame")
+	scroll.Name = "InventoryScroll"
+	scroll.Size = UDim2.new(1, -60, 1, -130)
+	scroll.Position = UDim2.new(0, 30, 0, 110)
+	scroll.BackgroundTransparency = 1
+	scroll.BorderSizePixel = 0
+	scroll.ScrollBarThickness = 6
+	scroll.ScrollBarImageColor3 = CONFIG.GradientPink
+	scroll.CanvasSize = UDim2.new(0, 0, 0, 0)
+	scroll.ZIndex = 11
+	scroll.Parent = main
+	InventoryUI.scroll = scroll
+
+	local gridLayout = Instance.new("UIGridLayout")
+	gridLayout.CellSize = UDim2.new(0, 160, 0, 200)
+	gridLayout.CellPadding = UDim2.new(0, 15, 0, 15)
+	gridLayout.SortOrder = Enum.SortOrder.LayoutOrder
+	gridLayout.Parent = scroll
+
+	local listLayout = Instance.new("UIListLayout")
+	listLayout.Padding = UDim.new(0, 10)
+	listLayout.SortOrder = Enum.SortOrder.LayoutOrder
+	listLayout.Parent = scroll
+	listLayout.Enabled = false
+
+	local function updateCanvas()
+		local activeLayout = gridLayout.Enabled and gridLayout or listLayout
+		local content = activeLayout.AbsoluteContentSize
+		scroll.CanvasSize = UDim2.new(0, 0, 0, content.Y + 20)
+	end
+	gridLayout:GetPropertyChangedSignal("AbsoluteContentSize"):Connect(updateCanvas)
+	listLayout:GetPropertyChangedSignal("AbsoluteContentSize"):Connect(updateCanvas)
+
+	InventoryUI.gridLayout = gridLayout
+	InventoryUI.listLayout = listLayout
 
 	main.Visible = false
 	overlay.Visible = false
+end
+
+function InventoryUI.SetData(data)
+	if type(data) == "table" then
+		InventoryUI.data = data
+	end
+end
+
+function InventoryUI.RefreshGrid()
+	if not InventoryUI.scroll then return end
+
+	-- Clean up previous content
+	for _, child in ipairs(InventoryUI.scroll:GetChildren()) do
+		if child:IsA("Frame") or child:IsA("TextButton") then
+			child:Destroy()
+		end
+	end
+
+	local t = InventoryUI.currentTab
+	if t == "Fish" then
+		InventoryUI.gridLayout.Enabled = true
+		InventoryUI.listLayout.Enabled = false
+
+		local fishList = InventoryUI.data.inventory or {}
+		if #fishList == 0 then
+			local emptyLabel = Instance.new("TextLabel")
+			emptyLabel.Size = UDim2.new(1, 0, 0, 100)
+			emptyLabel.BackgroundTransparency = 1
+			emptyLabel.Text = "Sizda hech qanday baliq yo'q! 🎣"
+			emptyLabel.TextColor3 = CONFIG.Gray
+			emptyLabel.TextSize = 18
+			emptyLabel.Font = CONFIG.FontBold
+			emptyLabel.ZIndex = 12
+			emptyLabel.Parent = InventoryUI.scroll
+		else
+			for i, fish in ipairs(fishList) do
+				local card = Instance.new("Frame")
+				card.Size = UDim2.new(0, 160, 0, 200)
+				card.BackgroundColor3 = CONFIG.DarkPanel
+				card.BackgroundTransparency = 0.4
+				card.ZIndex = 12
+				card.Parent = InventoryUI.scroll
+				createCorner(card, UDim.new(0, 12))
+
+				local rarityColor = getRarityColor(fish.rarity)
+				createStroke(card, rarityColor, 1, 0.5)
+
+				local img = Instance.new("ImageLabel")
+				img.Size = UDim2.new(0, 100, 0, 100)
+				img.Position = UDim2.new(0.5, -50, 0, 10)
+				img.BackgroundTransparency = 1
+				img.Image = "rbxassetid://14102041324"
+				img.ZIndex = 13
+				img.Parent = card
+
+				local name = Instance.new("TextLabel")
+				name.Size = UDim2.new(1, -10, 0, 20)
+				name.Position = UDim2.new(0, 5, 0, 115)
+				name.BackgroundTransparency = 1
+				name.Text = fish.name or "Unknown Fish"
+				name.TextColor3 = CONFIG.White
+				name.TextSize = 14
+				name.Font = CONFIG.FontBold
+				name.TextWrapped = true
+				name.ZIndex = 13
+				name.Parent = card
+
+				local rarity = Instance.new("TextLabel")
+				rarity.Size = UDim2.new(1, -10, 0, 16)
+				rarity.Position = UDim2.new(0, 5, 0, 138)
+				rarity.BackgroundTransparency = 1
+				rarity.Text = getRarityName(fish.rarity)
+				rarity.TextColor3 = rarityColor
+				rarity.TextSize = 11
+				rarity.Font = CONFIG.FontBold
+				rarity.ZIndex = 13
+				rarity.Parent = card
+
+				local weightVal = Instance.new("TextLabel")
+				weightVal.Size = UDim2.new(1, -10, 0, 16)
+				weightVal.Position = UDim2.new(0, 5, 0, 156)
+				weightVal.BackgroundTransparency = 1
+				weightVal.Text = string.format("%.2f kg ($%d)", fish.weight or 0.1, fish.value or 1)
+				weightVal.TextColor3 = CONFIG.Yellow
+				weightVal.TextSize = 11
+				weightVal.Font = CONFIG.FontMedium
+				weightVal.ZIndex = 13
+				weightVal.Parent = card
+			end
+		end
+
+	elseif t == "Rods" then
+		InventoryUI.gridLayout.Enabled = true
+		InventoryUI.listLayout.Enabled = false
+
+		-- Fetch and display rods
+		local RodData = require(ReplicatedStorage:FindFirstChild("RodData"))
+		local allRods = RodData and RodData.getAllRods() or {}
+		local ownedRods = InventoryUI.data.ownedRods or {"StarterRod"}
+		local equippedRod = InventoryUI.data.equippedRod or "StarterRod"
+
+		for _, rod in ipairs(allRods) do
+			local isOwned = table.find(ownedRods, rod.key) ~= nil
+			if isOwned then
+				local card = Instance.new("Frame")
+				card.Size = UDim2.new(0, 160, 0, 200)
+				card.BackgroundColor3 = CONFIG.DarkPanel
+				card.BackgroundTransparency = 0.4
+				card.ZIndex = 12
+				card.Parent = InventoryUI.scroll
+				createCorner(card, UDim.new(0, 12))
+
+				local isEquipped = equippedRod == rod.key
+				local accentColor = isEquipped and CONFIG.Green or CONFIG.GradientCyan
+				createStroke(card, accentColor, 1.5, 0.4)
+
+				local img = Instance.new("ImageLabel")
+				img.Size = UDim2.new(0, 90, 0, 90)
+				img.Position = UDim2.new(0.5, -45, 0, 10)
+				img.BackgroundTransparency = 1
+				img.Image = rod.image or "rbxassetid://14102041324"
+				img.ZIndex = 13
+				img.Parent = card
+
+				local name = Instance.new("TextLabel")
+				name.Size = UDim2.new(1, -10, 0, 18)
+				name.Position = UDim2.new(0, 5, 0, 105)
+				name.BackgroundTransparency = 1
+				name.Text = rod.name or rod.key
+				name.TextColor3 = CONFIG.White
+				name.TextSize = 13
+				name.Font = CONFIG.FontBold
+				name.ZIndex = 13
+				name.Parent = card
+
+				local stats = Instance.new("TextLabel")
+				stats.Size = UDim2.new(1, -10, 0, 16)
+				stats.Position = UDim2.new(0, 5, 0, 124)
+				stats.BackgroundTransparency = 1
+				stats.Text = string.format("Power: %d | Luck: %dx", rod.power, rod.luck)
+				stats.TextColor3 = CONFIG.Gray
+				stats.TextSize = 10
+				stats.Font = CONFIG.FontMedium
+				stats.ZIndex = 13
+				stats.Parent = card
+
+				local actionBtn = Instance.new("TextButton")
+				actionBtn.Size = UDim2.new(1, -20, 0, 30)
+				actionBtn.Position = UDim2.new(0, 10, 1, -40)
+				actionBtn.BackgroundColor3 = isEquipped and CONFIG.Green or CONFIG.DarkBg
+				actionBtn.Text = isEquipped and "EQUIPPED" or "EQUIP"
+				actionBtn.TextColor3 = CONFIG.White
+				actionBtn.TextSize = 12
+				actionBtn.Font = CONFIG.FontBold
+				actionBtn.AutoButtonColor = false
+				actionBtn.ZIndex = 14
+				actionBtn.Parent = card
+				createCorner(actionBtn, UDim.new(0, 6))
+
+				if not isEquipped then
+					actionBtn.MouseButton1Click:Connect(function()
+						local remotes = ReplicatedStorage:FindFirstChild("FishingRemotes")
+						local equipRemote = remotes and remotes:FindFirstChild("EquipRod")
+						if equipRemote then
+							equipRemote:FireServer(rod.key)
+						else
+							warn("[FishingUI] EquipRod remote not found!")
+						end
+					end)
+				end
+			end
+		end
+
+	elseif t == "Stats" then
+		InventoryUI.gridLayout.Enabled = false
+		InventoryUI.listLayout.Enabled = true
+
+		local stats = InventoryUI.data.stats or { totalCaught = 0, totalValue = 0, bestFish = nil }
+
+		local function createStatRow(titleText, valueText, order)
+			local row = Instance.new("Frame")
+			row.Size = UDim2.new(1, 0, 0, 50)
+			row.BackgroundColor3 = CONFIG.DarkPanel
+			row.BackgroundTransparency = 0.5
+			row.BorderSizePixel = 0
+			row.LayoutOrder = order
+			row.ZIndex = 12
+			row.Parent = InventoryUI.scroll
+			createCorner(row, UDim.new(0, 10))
+
+			local lbl = Instance.new("TextLabel")
+			lbl.Size = UDim2.new(0.5, -20, 1, 0)
+			lbl.Position = UDim2.new(0, 15, 0, 0)
+			lbl.BackgroundTransparency = 1
+			lbl.Text = titleText
+			lbl.TextColor3 = CONFIG.Gray
+			lbl.TextSize = 16
+			lbl.Font = CONFIG.FontBold
+			lbl.TextXAlignment = Enum.TextXAlignment.Left
+			lbl.ZIndex = 13
+			lbl.Parent = row
+
+			local val = Instance.new("TextLabel")
+			val.Size = UDim2.new(0.5, -20, 1, 0)
+			val.Position = UDim2.new(0.5, 5, 0, 0)
+			val.BackgroundTransparency = 1
+			val.Text = valueText
+			val.TextColor3 = CONFIG.White
+			val.TextSize = 16
+			val.Font = CONFIG.FontBold
+			val.TextXAlignment = Enum.TextXAlignment.Right
+			val.ZIndex = 13
+			val.Parent = row
+		end
+
+		createStatRow("Coins (Tilla ko'paymasi):", "💰 " .. tostring(InventoryUI.data.coins or 0), 1)
+		createStatRow("Total Catch (Jami tutilganlar):", "🐟 " .. tostring(stats.totalCaught or 0) .. " ta", 2)
+		createStatRow("Total Earnings (Jami daromad):", "$ " .. tostring(stats.totalValue or 0), 3)
+
+		local bestName = "Yo'q"
+		if stats.bestFish then
+			bestName = string.format("%s (%.2f kg, $%d)", stats.bestFish.name or "Noma'lum", stats.bestFish.weight or 0, stats.bestFish.value or 0)
+		end
+		createStatRow("Best Catch (Eng katta baliq):", bestName, 4)
+	end
 end
 
 function InventoryUI.Show()
@@ -1500,6 +1781,8 @@ function InventoryUI.Show()
 
 	InventoryUI.main.Size = UDim2.new(0, 0, 0, 0)
 	tween(InventoryUI.main, CONFIG.TweenBounceSlow, { Size = UDim2.new(0, 800, 0, 550) })
+
+	InventoryUI.RefreshGrid()
 end
 
 function InventoryUI.Hide()
@@ -1686,7 +1969,13 @@ function ShopUI.SetItems(items)
 
 		buyBtn.MouseButton1Click:Connect(function()
 			-- Fire purchase event to server
-			print("Buying:", item.name)
+			local remotes = ReplicatedStorage:FindFirstChild("FishingRemotes")
+			local buyRodRemote = remotes and remotes:FindFirstChild("BuyRod")
+			if buyRodRemote then
+				buyRodRemote:FireServer(item.key)
+			else
+				warn("[FishingUI] BuyRod remote not found!")
+			end
 		end)
 	end
 end
@@ -1984,11 +2273,15 @@ function FishingUI.SetFishDexData(data)
 end
 
 -- Inventory
-function FishingUI.ShowInventory()
+function FishingUI.ShowInventory(data)
+	if data then InventoryUI.SetData(data) end
 	InventoryUI.Show()
 end
 function FishingUI.HideInventory()
 	InventoryUI.Hide()
+end
+function FishingUI.SetInventoryData(data)
+	InventoryUI.SetData(data)
 end
 
 -- Shop
