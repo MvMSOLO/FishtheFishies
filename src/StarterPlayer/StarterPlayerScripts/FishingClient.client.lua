@@ -1,12 +1,6 @@
 -- ============================================================================
--- FishingClient Script
--- Client-side: UI boshqaruvi, changal tizimi, minigame, animatsiya integratsiyasi
--- ============================================================================
--- MUAMMO TARIXI va FIXLAR:
---   Bug #1: Missing Remotes → Server avto-yaratadi (FishingServer_Fixed_v3).
---   Bug #2: Rod detection → Endi Workspace.FishingRods ichidagi Model lar ham
---           qo'llab-quvvatlanadi (faqat Backpack/Tool emas).
---   Bug #3: GUI references → Barcha remote nomlari server bilan moslashtirildi.
+-- FishingClient Script (Complete Integrated v5)
+-- Client-side: UI, Casting, Minigame Simulation, Animation & Menu HUD
 -- ============================================================================
 
 local Players = game:GetService("Players")
@@ -15,25 +9,22 @@ local TweenService = game:GetService("TweenService")
 local UserInputService = game:GetService("UserInputService")
 local RunService = game:GetService("RunService")
 local Workspace = game:GetService("Workspace")
-local ContextActionService = game:GetService("ContextActionService")
 
 local player = Players.LocalPlayer
 local playerGui = player:WaitForChild("PlayerGui")
-local camera = Workspace.CurrentCamera
 
 -- ============================================================================
--- REMOTES (Server avto-yaratadi, ammo kutish chegarasi bilan)
+-- REMOTES (Auto-created by Server, with timeout)
 -- ============================================================================
 local remotesFolder = ReplicatedStorage:WaitForChild("FishingRemotes", 10)
 if not remotesFolder then
-	error("[FishingClient] 'FishingRemotes' 10 soniya ichida topilmadi! Server script ishga tushganini tekshiring.")
+	error("[FishingClient] 'FishingRemotes' folder not found! Make sure the server script is running.")
 end
 
 local function getRemote(name, className)
-	className = className or "RemoteEvent"
 	local r = remotesFolder:WaitForChild(name, 8)
 	if not r then
-		warn("[FishingClient] Remote '" .. name .. "' topilmadi! Server tomonda yaratilganiga ishonch hosil qiling.")
+		warn("[FishingClient] Remote '" .. name .. "' not found!")
 		return nil
 	end
 	return r
@@ -48,10 +39,6 @@ local Remotes = {
 	EquipRod          = getRemote("EquipRod", "RemoteEvent"),
 	SyncData          = getRemote("SyncData", "RemoteEvent"),
 	NotifyClient      = getRemote("NotifyClient", "RemoteEvent"),
-	OpenFishDex       = getRemote("OpenFishDex", "RemoteEvent"),
-	OpenShop          = getRemote("OpenShop", "RemoteEvent"),
-	OpenInventory     = getRemote("OpenInventory", "RemoteEvent"),
-	OpenSettings      = getRemote("OpenSettings", "RemoteEvent"),
 	GetPlayerData     = getRemote("GetPlayerData", "RemoteFunction"),
 	GetFishDexData    = getRemote("GetFishDexData", "RemoteFunction"),
 	GetShopData       = getRemote("GetShopData", "RemoteFunction"),
@@ -64,14 +51,16 @@ local Remotes = {
 -- ============================================================================
 local RodData = require(ReplicatedStorage:WaitForChild("RodData"))
 local FishData = require(ReplicatedStorage:WaitForChild("FishData"))
+local FishingUI = require(script.Parent:WaitForChild("FishingUI_Complete_System"))
+
 local FishingAnimation
 local ok, FishingAnimationModule = pcall(function()
-	return require(ReplicatedStorage:WaitForChild("FishingAnimation"))
+	return require(script.Parent:WaitForChild("FishingAnimation"))
 end)
 if ok and FishingAnimationModule then
 	FishingAnimation = FishingAnimationModule
 else
-	warn("[FishingClient] FishingAnimation moduli topilmadi. Animatsiyalarsiz ishlaydi.")
+	warn("[FishingClient] FishingAnimation module not found! Running without animations.")
 end
 
 -- ============================================================================
@@ -80,8 +69,8 @@ end
 local State = {
 	isFishing = false,
 	isMinigameActive = false,
-	currentRod = nil,       -- rodData (jadvallik ma'lumot)
-	currentRodModel = nil,  -- FishingAnimation obyekti
+	currentRod = nil,       -- rodData (table info)
+	currentRodModel = nil,  -- FishingAnimation instance
 	inventory = {},
 	playerData = {},
 	cooldownUntil = 0,
@@ -89,27 +78,22 @@ local State = {
 }
 
 -- ============================================================================
--- UI THEME CONSTANTS (Dark #0a0a1a + Glassmorphism + Cyan-to-Pink)
+-- THEME & UI HELPERS
 -- ============================================================================
 local THEME = {
 	BgDark       = Color3.fromRGB(10, 10, 26),      -- #0a0a1a
-	BgPanel      = Color3.fromRGB(18, 18, 40),      -- panel fon
-	BgGlass      = Color3.fromRGB(25, 25, 50),      -- glassmorphism fon
+	BgPanel      = Color3.fromRGB(18, 18, 40),      -- panel bg
+	BgGlass      = Color3.fromRGB(25, 25, 50),      -- glass bg
 	AccentCyan   = Color3.fromRGB(0, 255, 255),     -- cyan
 	AccentPink   = Color3.fromRGB(255, 0, 128),     -- pink
 	AccentGold   = Color3.fromRGB(255, 215, 0),     -- gold
-	TextPrimary  = Color3.fromRGB(240, 240, 255),   -- asosiy matn
-	TextSecondary= Color3.fromRGB(160, 160, 200),   -- ikkilamchi matn
-	Success      = Color3.fromRGB(0, 255, 128),     -- yashil
-	Danger       = Color3.fromRGB(255, 50, 50),     -- qizil
-	Warning      = Color3.fromRGB(255, 200, 0),     -- sariq
+	TextPrimary  = Color3.fromRGB(240, 240, 255),   -- primary text
+	Success      = Color3.fromRGB(0, 255, 128),     -- green
+	Danger       = Color3.fromRGB(255, 50, 50),     -- red
+	Warning      = Color3.fromRGB(255, 200, 0),     -- yellow
 	CornerRadius = UDim.new(0, 12),
-	StrokeColor  = Color3.fromRGB(0, 255, 255),
 }
 
--- ============================================================================
--- UI BUILDER HELPERS
--- ============================================================================
 local UI = {}
 
 function UI:Create(className, props, parent)
@@ -134,39 +118,11 @@ function UI:ApplyGlass(frame, transparency)
 	return frame
 end
 
-function UI:ApplyGradientText(label)
-	local grad = Instance.new("UIGradient", label)
-	grad.Color = ColorSequence.new({
-		ColorSequenceKeypoint.new(0, THEME.AccentCyan),
-		ColorSequenceKeypoint.new(1, THEME.AccentPink),
-	})
-	return grad
-end
-
-function UI:TweenIn(guiObject, duration)
-	guiObject.Size = UDim2.new(guiObject.Size.X.Scale, guiObject.Size.X.Offset, 0, 0)
-	guiObject.Visible = true
-	TweenService:Create(guiObject, TweenInfo.new(duration or 0.35, Enum.EasingStyle.Quad, Enum.EasingDirection.Out), {
-		Size = UDim2.new(guiObject.Size.X.Scale, guiObject.Size.X.Offset, guiObject.Size.Y.Scale, guiObject.Size.Y.Offset),
-	}):Play()
-end
-
-function UI:TweenOut(guiObject, duration, onComplete)
-	local tween = TweenService:Create(guiObject, TweenInfo.new(duration or 0.25, Enum.EasingStyle.Quad, Enum.EasingDirection.In), {
-		Size = UDim2.new(guiObject.Size.X.Scale, guiObject.Size.X.Offset, 0, 0),
-	})
-	tween.Completed:Connect(function()
-		guiObject.Visible = false
-		if onComplete then onComplete() end
-	end)
-	tween:Play()
-end
-
 -- ============================================================================
 -- MAIN GUI CONSTRUCTION
 -- ============================================================================
 local MainGui = UI:Create("ScreenGui", {
-	Name = "FishingClientUI_FixedV4",
+	Name = "FishingClientUI_CompleteHUD",
 	ResetOnSpawn = false,
 	ZIndexBehavior = Enum.ZIndexBehavior.Sibling,
 }, playerGui)
@@ -174,8 +130,8 @@ local MainGui = UI:Create("ScreenGui", {
 -- ---------- HUD Overlay (stats bar) ----------
 local HudFrame = UI:Create("Frame", {
 	Name = "HudFrame",
-	Size = UDim2.new(0, 380, 0, 70),
-	Position = UDim2.new(0.5, -190, 0, 20),
+	Size = UDim2.new(0, 420, 0, 70),
+	Position = UDim2.new(0.5, -210, 0, 20),
 	AnchorPoint = Vector2.new(0.5, 0),
 	Visible = true,
 }, MainGui)
@@ -185,7 +141,7 @@ local HudLayout = UI:Create("UIListLayout", {
 	FillDirection = Enum.FillDirection.Horizontal,
 	HorizontalAlignment = Enum.HorizontalAlignment.Center,
 	VerticalAlignment = Enum.VerticalAlignment.Center,
-	Padding = UDim.new(0, 16),
+	Padding = UDim.new(0, 20),
 }, HudFrame)
 
 local MoneyLabel = UI:Create("TextLabel", {
@@ -200,7 +156,7 @@ local MoneyLabel = UI:Create("TextLabel", {
 
 local LevelLabel = UI:Create("TextLabel", {
 	Name = "LevelLabel",
-	Size = UDim2.new(0, 100, 0, 36),
+	Size = UDim2.new(0, 90, 0, 36),
 	BackgroundTransparency = 1,
 	Font = Enum.Font.GothamBold,
 	TextSize = 18,
@@ -210,19 +166,19 @@ local LevelLabel = UI:Create("TextLabel", {
 
 local RodLabel = UI:Create("TextLabel", {
 	Name = "RodLabel",
-	Size = UDim2.new(0, 120, 0, 36),
+	Size = UDim2.new(0, 140, 0, 36),
 	BackgroundTransparency = 1,
 	Font = Enum.Font.GothamBold,
-	TextSize = 16,
+	TextSize = 15,
 	TextColor3 = THEME.TextPrimary,
 	Text = "🎣 Yo'q",
 }, HudFrame)
 
--- ---------- Fishing Button ----------
+-- ---------- Fishing Action Button ----------
 local FishButton = UI:Create("TextButton", {
 	Name = "FishButton",
-	Size = UDim2.new(0, 160, 0, 50),
-	Position = UDim2.new(0.5, -80, 0.85, 0),
+	Size = UDim2.new(0, 170, 0, 54),
+	Position = UDim2.new(0.5, -85, 0.82, 0),
 	AnchorPoint = Vector2.new(0.5, 0),
 	Font = Enum.Font.GothamBlack,
 	TextSize = 20,
@@ -240,148 +196,131 @@ FishBtnGrad.Color = ColorSequence.new({
 	ColorSequenceKeypoint.new(1, THEME.AccentPink),
 })
 
--- Hover effektlar
+-- Pulsing Hover Effects
 FishButton.MouseEnter:Connect(function()
-	TweenService:Create(FishButton, TweenInfo.new(0.2), {Size = UDim2.new(0, 170, 0, 54)}):Play()
+	TweenService:Create(FishButton, TweenInfo.new(0.2, Enum.EasingStyle.Quart, Enum.EasingDirection.Out), {Size = UDim2.new(0, 185, 0, 58)}):Play()
 end)
 FishButton.MouseLeave:Connect(function()
-	TweenService:Create(FishButton, TweenInfo.new(0.2), {Size = UDim2.new(0, 160, 0, 50)}):Play()
+	TweenService:Create(FishButton, TweenInfo.new(0.2, Enum.EasingStyle.Quart, Enum.EasingDirection.Out), {Size = UDim2.new(0, 170, 0, 54)}):Play()
 end)
 
--- ---------- Minigame UI ----------
-local MinigameFrame = UI:Create("Frame", {
-	Name = "MinigameFrame",
-	Size = UDim2.new(0, 400, 0, 80),
-	Position = UDim2.new(0.5, -200, 0.7, 0),
+-- ---------- Floating Menu Bar (Floating sidebar / bottom menu) ----------
+local MenuBarFrame = UI:Create("Frame", {
+	Name = "MenuBarFrame",
+	Size = UDim2.new(0, 360, 0, 50),
+	Position = UDim2.new(0.5, -180, 0.91, 0),
 	AnchorPoint = Vector2.new(0.5, 0),
-	Visible = false,
+	Visible = true,
 }, MainGui)
-UI:ApplyGlass(MinigameFrame, 0.15)
+UI:ApplyGlass(MenuBarFrame, 0.25)
 
-local MinigameBar = UI:Create("Frame", {
-	Name = "Bar",
-	Size = UDim2.new(0.9, 0, 0, 24),
-	Position = UDim2.new(0.05, 0, 0.5, -12),
-	BackgroundColor3 = Color3.fromRGB(40, 40, 60),
-	BorderSizePixel = 0,
-}, MinigameFrame)
-Instance.new("UICorner", MinigameBar).CornerRadius = UDim.new(1, 0)
+local MenuLayout = UI:Create("UIListLayout", {
+	FillDirection = Enum.FillDirection.Horizontal,
+	HorizontalAlignment = Enum.HorizontalAlignment.Center,
+	VerticalAlignment = Enum.VerticalAlignment.Center,
+	Padding = UDim.new(0, 8),
+}, MenuBarFrame)
 
-local MinigameZone = UI:Create("Frame", {
-	Name = "Zone",
-	Size = UDim2.new(0.25, 0, 1, 0),
-	Position = UDim2.new(0.375, 0, 0, 0),
-	BackgroundColor3 = THEME.Success,
-	BorderSizePixel = 0,
-}, MinigameBar)
-Instance.new("UICorner", MinigameZone).CornerRadius = UDim.new(1, 0)
-
-local MinigamePointer = UI:Create("Frame", {
-	Name = "Pointer",
-	Size = UDim2.new(0, 6, 1.4, 0),
-	Position = UDim2.new(0, -3, -0.2, 0),
-	BackgroundColor3 = THEME.AccentCyan,
-	BorderSizePixel = 0,
-}, MinigameZone)
-Instance.new("UICorner", MinigamePointer).CornerRadius = UDim.new(1, 0)
-
-local MinigameTitle = UI:Create("TextLabel", {
-	Name = "Title",
-	Size = UDim2.new(1, 0, 0, 24),
-	Position = UDim2.new(0, 0, 0, 4),
-	BackgroundTransparency = 1,
-	Font = Enum.Font.GothamBold,
-	TextSize = 16,
-	TextColor3 = THEME.TextPrimary,
-	Text = "BOSHLANGICHNI USHLANG! [SPACE]",
-}, MinigameFrame)
-
--- ---------- Notification Frame ----------
-local NotifFrame = UI:Create("Frame", {
-	Name = "NotifFrame",
-	Size = UDim2.new(0, 340, 0, 60),
-	Position = UDim2.new(0.5, -170, 0.15, 0),
-	AnchorPoint = Vector2.new(0.5, 0),
-	BackgroundTransparency = 1,
-	Visible = false,
-}, MainGui)
-
-local NotifLabel = UI:Create("TextLabel", {
-	Name = "Label",
-	Size = UDim2.new(1, 0, 1, 0),
-	BackgroundTransparency = 1,
-	Font = Enum.Font.GothamBold,
-	TextSize = 18,
-	TextColor3 = THEME.TextPrimary,
-	Text = "",
-	TextWrapped = true,
-}, NotifFrame)
-
--- ============================================================================
--- NOTIFICATION SYSTEM
--- ============================================================================
-local notifQueue = {}
-local notifBusy = false
-
-local function showNotification(text, color, duration)
-	duration = duration or 3
-	color = color or THEME.TextPrimary
-	NotifLabel.Text = text
-	NotifLabel.TextColor3 = color
-	NotifFrame.BackgroundTransparency = 0.4
-	NotifFrame.BackgroundColor3 = THEME.BgDark
-	NotifFrame.Visible = true
-
-	NotifFrame.Position = UDim2.new(0.5, -170, 0.15, -20)
-	NotifFrame.BackgroundTransparency = 1
-	NotifLabel.TextTransparency = 1
-
-	TweenService:Create(NotifFrame, TweenInfo.new(0.3), {
-		Position = UDim2.new(0.5, -170, 0.15, 0),
+local function createMenuButton(name, text, color)
+	local btn = UI:Create("TextButton", {
+		Name = name,
+		Size = UDim2.new(0, 62, 0, 36),
+		BackgroundColor3 = THEME.BgDark,
 		BackgroundTransparency = 0.4,
-	}):Play()
-	TweenService:Create(NotifLabel, TweenInfo.new(0.3), {TextTransparency = 0}):Play()
+		Font = Enum.Font.GothamBold,
+		TextSize = 12,
+		TextColor3 = color or THEME.TextPrimary,
+		Text = text,
+		AutoButtonColor = false,
+	}, MenuBarFrame)
+	local corner = Instance.new("UICorner", btn)
+	corner.CornerRadius = UDim.new(0, 8)
+	local stroke = Instance.new("UIStroke", btn)
+	stroke.Color = color or THEME.AccentCyan
+	stroke.Transparency = 0.6
 
-	task.delay(duration, function()
-		TweenService:Create(NotifLabel, TweenInfo.new(0.3), {TextTransparency = 1}):Play()
-		TweenService:Create(NotifFrame, TweenInfo.new(0.3), {
-			Position = UDim2.new(0.5, -170, 0.15, -20),
-			BackgroundTransparency = 1,
-		}):Play()
-		task.wait(0.35)
-		NotifFrame.Visible = false
-		notifBusy = false
-		if #notifQueue > 0 then
-			local nextNotif = table.remove(notifQueue, 1)
-			showNotification(nextNotif.text, nextNotif.color, nextNotif.duration)
-		end
+	btn.MouseEnter:Connect(function()
+		TweenService:Create(btn, TweenInfo.new(0.15), {BackgroundTransparency = 0.1, Size = UDim2.new(0, 66, 0, 38)}):Play()
 	end)
+	btn.MouseLeave:Connect(function()
+		TweenService:Create(btn, TweenInfo.new(0.15), {BackgroundTransparency = 0.4, Size = UDim2.new(0, 62, 0, 36)}):Play()
+	end)
+	return btn
 end
 
+local DexButton      = createMenuButton("DexButton", "🐟 DEX", THEME.AccentCyan)
+local InvButton      = createMenuButton("InvButton", "🎒 INV", THEME.AccentPink)
+local ShopButton     = createMenuButton("ShopButton", "🛒 DO'KON", THEME.AccentGold)
+local SettingsButton = createMenuButton("SettingsButton", "⚙️ SOZ", THEME.TextPrimary)
+local SellButton     = createMenuButton("SellButton", "💰 SOTISH", THEME.Success)
+
+-- ============================================================================
+-- NOTIFICATION CONVERSION
+-- ============================================================================
 local function queueNotification(text, color, duration)
-	if notifBusy then
-		table.insert(notifQueue, {text = text, color = color, duration = duration})
-		return
-	end
-	notifBusy = true
-	showNotification(text, color, duration)
+	FishingUI.Notify({
+		title = "BALIQCHILIK / FISHING",
+		message = text,
+		color = color or THEME.TextPrimary,
+		duration = duration or 3,
+	})
 end
 
 -- ============================================================================
--- ROD DETECTION SYSTEM (V4 Fix)
+-- HUD MENU CLICK HANDLERS
 -- ============================================================================
---[[
-	V4 FIX: Endi uchta manba tekshiriladi:
-	1) Backpack ichidagi Tool nomi
-	2) Character ishga tushirilgan Tool
-	3) Workspace.FishingRods ichidagi Model (Userning custom rod modellari)
---]]
+DexButton.MouseButton1Click:Connect(function()
+	if Remotes.GetFishDexData then
+		local ok, data = pcall(function() return Remotes.GetFishDexData:InvokeServer() end)
+		if ok and data then
+			FishingUI.ShowFishDex(data)
+		else
+			warn("[FishingClient] GetFishDexData call failed.")
+		end
+	end
+end)
+
+InvButton.MouseButton1Click:Connect(function()
+	if Remotes.GetInventoryData then
+		local ok, data = pcall(function() return Remotes.GetInventoryData:InvokeServer() end)
+		if ok and data then
+			FishingUI.ShowInventory(data)
+		else
+			warn("[FishingClient] GetInventoryData call failed.")
+		end
+	end
+end)
+
+ShopButton.MouseButton1Click:Connect(function()
+	if Remotes.GetShopData then
+		local ok, data = pcall(function() return Remotes.GetShopData:InvokeServer() end)
+		if ok and data then
+			FishingUI.ShowShop(data)
+		else
+			warn("[FishingClient] GetShopData call failed.")
+		end
+	end
+end)
+
+SettingsButton.MouseButton1Click:Connect(function()
+	FishingUI.ShowSettings()
+end)
+
+SellButton.MouseButton1Click:Connect(function()
+	if Remotes.SellFish then
+		Remotes.SellFish:FireServer()
+	end
+end)
+
+-- ============================================================================
+-- ROD DETECTION SYSTEM
+-- ============================================================================
 local function detectCurrentRod()
 	local backpack = player:FindFirstChild("Backpack")
 	local character = player.Character
 	local fishingRodsFolder = Workspace:FindFirstChild("FishingRods")
 
-	-- 1) Backpack dan nom bo'yicha
+	-- 1) Check Backpack
 	if backpack then
 		for _, item in ipairs(backpack:GetChildren()) do
 			if item:IsA("Tool") then
@@ -393,7 +332,7 @@ local function detectCurrentRod()
 		end
 	end
 
-	-- 2) Character dan hozirgi equipped Tool
+	-- 2) Check Equipped in Character
 	if character then
 		for _, item in ipairs(character:GetChildren()) do
 			if item:IsA("Tool") then
@@ -404,11 +343,10 @@ local function detectCurrentRod()
 			end
 		end
 
-		-- 3) V4 FIX: Workspace.FishingRods ichidagi Model
+		-- 3) Check Model in FishingRods
 		if fishingRodsFolder then
 			for _, rodModel in ipairs(fishingRodsFolder:GetChildren()) do
 				if rodModel:IsA("Model") then
-					-- Model character ga weld qilinganmi?
 					local isEquipped = false
 					for _, desc in ipairs(rodModel:GetDescendants()) do
 						if desc:IsA("Motor6D") or desc:IsA("Weld") then
@@ -421,7 +359,6 @@ local function detectCurrentRod()
 					if isEquipped then
 						local rodInfo = RodData.GetByName(rodModel.Name)
 						if rodInfo then
-							-- V4: model reference ni qo'shamiz
 							rodInfo = table.clone(rodInfo)
 							rodInfo.model = rodModel
 							return rodInfo
@@ -436,15 +373,15 @@ local function detectCurrentRod()
 end
 
 -- ============================================================================
--- ROD EQUIPPING (V4 Fix)
+-- ROD EQUIPPING
 -- ============================================================================
 local function equipRod(rodInfo)
 	if not rodInfo then
-		warn("[FishingClient] equipRod: rodInfo = nil")
+		warn("[FishingClient] equipRod: rodInfo is nil")
 		return false
 	end
 
-	-- Avvalgi changalni tozalaymiz
+	-- Clean old animation model
 	if State.currentRodModel then
 		State.currentRodModel:Unequip()
 		State.currentRodModel = nil
@@ -453,7 +390,6 @@ local function equipRod(rodInfo)
 	State.currentRod = rodInfo
 	RodLabel.Text = "🎣 " .. (rodInfo.displayName or rodInfo.name or "Noma'lum")
 
-	-- FishingAnimation moduli mavjud bo'lsa
 	if FishingAnimation then
 		local ok, anim = pcall(function()
 			return FishingAnimation.new(rodInfo)
@@ -465,20 +401,20 @@ local function equipRod(rodInfo)
 				anim:Equip(character)
 			end
 		else
-			warn("[FishingClient] FishingAnimation.new() xato:", tostring(anim))
+			warn("[FishingClient] FishingAnimation instantiation failed:", tostring(anim))
 		end
 	end
 
-	-- Serverga xabar beramiz
+	-- Notify Server
 	if Remotes.EquipRod then
-		Remotes.EquipRod:FireServer(rodInfo.name or rodInfo.id)
+		Remotes.EquipRod:FireServer(rodInfo.key or rodInfo.name)
 	end
 
 	return true
 end
 
 -- ============================================================================
--- FISHING LOGIC
+-- FISHING CAST LOGIC
 -- ============================================================================
 local function getWaterPosition()
 	local character = player.Character
@@ -487,7 +423,7 @@ local function getWaterPosition()
 	if not hrp then return nil end
 
 	local rayOrigin = hrp.Position + Vector3.new(0, 5, 0)
-	local rayDirection = hrp.CFrame.LookVector * 30 + Vector3.new(0, -10, 0)
+	local rayDirection = hrp.CFrame.LookVector * 45 + Vector3.new(0, -15, 0)
 
 	local raycastParams = RaycastParams.new()
 	raycastParams.FilterDescendantsInstances = {character}
@@ -498,29 +434,27 @@ local function getWaterPosition()
 		return result.Position, result.Normal
 	end
 
-	-- Fallback: oldinda 30 studs masofada
 	return hrp.Position + hrp.CFrame.LookVector * 30, Vector3.new(0, 1, 0)
 end
 
 local function startFishing()
 	if State.isFishing then return end
 	if tick() < State.cooldownUntil then
-		queueNotification("Kuting... (cooldown)", THEME.Warning, 1.5)
+		queueNotification("Iltimos, kuting... (cooldown)", THEME.Warning, 1.5)
 		return
 	end
 
 	local rodInfo = detectCurrentRod()
 	if not rodInfo then
-		queueNotification("Changalingizni tanlang!", THEME.Danger, 2)
+		queueNotification("Baliq ovlash uchun qarmoq tanlang!", THEME.Danger, 2)
 		return
 	end
 
-	-- Changalni kiyish
 	equipRod(rodInfo)
 
 	local castPos, castNormal = getWaterPosition()
 	if not castPos then
-		queueNotification("Suv topilmadi!", THEME.Danger, 2)
+		queueNotification("Suv havzasi topilmadi!", THEME.Danger, 2)
 		return
 	end
 
@@ -529,25 +463,21 @@ local function startFishing()
 	FishButton.Text = "⏳ KUTISH..."
 	FishButton.BackgroundColor3 = THEME.Warning
 
-	-- Animatsiya: Cast
+	-- Trigger Casting Animations
 	if State.currentRodModel and State.currentRodModel.Cast then
-		local ok = pcall(function()
-			State.currentRodModel:Cast(castPos, castNormal or Vector3.new(0, 1, 0))
+		pcall(function()
+			State.currentRodModel:Cast(castPos, castNormal or Vector3.new(0, 1, 0), 1.0)
 		end)
-		if not ok then
-			warn("[FishingClient] Cast animatsiya xatosi")
-		end
 	end
 
-	-- Serverga yuborish
+	-- Send to Server
 	if Remotes.CastRod then
 		Remotes.CastRod:FireServer(castPos, castNormal)
 	else
-		warn("[FishingClient] CastRod remote ulanmagan!")
+		warn("[FishingClient] CastRod remote not set up!")
 		State.isFishing = false
 		FishButton.Text = "🎣 BALIQLASH"
 		FishButton.BackgroundColor3 = THEME.AccentCyan
-		return
 	end
 end
 
@@ -559,128 +489,170 @@ local function stopFishing()
 end
 
 -- ============================================================================
--- MINIGAME LOGIC
+-- HIGH-FIDELITY PHYSICS MINIGAME LOGIC
 -- ============================================================================
-local minigameConnection = nil
-local minigamePointerPos = 0.5
-local minigamePointerSpeed = 0.6
-local minigamePointerDir = 1
-local minigameZoneStart = 0.35
-local minigameZoneEnd = 0.65
-local minigameProgress = 0
-local minigameTargetProgress = 100
 local minigameActive = false
+local minigameHeartbeat = nil
+local tension = 35
+local progress = 15
 
-local function startMinigame(zoneWidth, duration, difficulty)
+local function startMinigame(fishInfo)
 	if State.isMinigameActive then return end
 	State.isMinigameActive = true
 	minigameActive = true
-	minigameProgress = 0
-	minigamePointerPos = 0.5
-	minigamePointerDir = 1
-	minigamePointerSpeed = (difficulty or 1) * 0.5 + 0.3
 
-	local zoneW = math.clamp(zoneWidth or 0.25, 0.1, 0.5)
-	minigameZoneStart = 0.5 - zoneW / 2
-	minigameZoneEnd = 0.5 + zoneW / 2
+	-- Extract server minigame physics parameters
+	local duration = fishInfo.duration or 15
+	local pullRate = fishInfo.pullRate or 15
+	local clickValue = fishInfo.clickValue or 8
+	local tensionPerClick = fishInfo.tensionPerClick or 10
+	local tensionDecay = fishInfo.tensionDecay or 25
+	local surgeInterval = fishInfo.surgeInterval or 3
+	local surgeDuration = fishInfo.surgeDuration or 1.5
 
-	MinigameZone.Size = UDim2.new(zoneW, 0, 1, 0)
-	MinigameZone.Position = UDim2.new(minigameZoneStart, 0, 0, 0)
-	MinigameFrame.Visible = true
-	MinigameTitle.Text = "USHLANG! [SPACE yoki Click]"
+	-- Initialize states
+	tension = 35
+	progress = 15
+	local timeAlive = 0
 
-	-- Pointer harakati
-	if minigameConnection then
-		minigameConnection:Disconnect()
-		minigameConnection = nil
+	-- Show beautiful minigame HUD
+	FishingUI.ShowMinigame(fishInfo)
+
+	-- Reel animation start
+	if State.currentRodModel and State.currentRodModel.StartReeling then
+		pcall(function() State.currentRodModel:StartReeling() end)
 	end
 
-	minigameConnection = RunService.RenderStepped:Connect(function(dt)
+	-- Connect input clicking
+	local inputConn
+	inputConn = UserInputService.InputBegan:Connect(function(input, processed)
+		if processed then return end
+		if input.KeyCode == Enum.KeyCode.Space or input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
+			tension = math.clamp(tension + (clickValue * 1.5), 0, 100)
+			FishingUI.PulseClickZone()
+		end
+	end)
+
+	if minigameHeartbeat then
+		minigameHeartbeat:Disconnect()
+		minigameHeartbeat = nil
+	end
+
+	-- Loop simulation
+	minigameHeartbeat = RunService.Heartbeat:Connect(function(dt)
 		if not minigameActive then return end
-		minigamePointerPos += minigamePointerSpeed * minigamePointerDir * dt * 2
-		if minigamePointerPos >= 1 then
-			minigamePointerPos = 1
-			minigamePointerDir = -1
-		elseif minigamePointerPos <= 0 then
-			minigamePointerPos = 0
-			minigamePointerDir = 1
-		end
-		MinigamePointer.Position = UDim2.new(minigamePointerPos, -3, -0.2, 0)
+		timeAlive = timeAlive + dt
 
-		-- Progress
-		if minigamePointerPos >= minigameZoneStart and minigamePointerPos <= minigameZoneEnd then
-			minigameProgress += dt * 25
-			MinigameBar.BackgroundColor3 = Color3.fromRGB(60, 80, 60)
+		-- Decay tension over time
+		tension = math.max(0, tension - (tensionDecay * dt))
+
+		-- Handle fish surge struggling
+		local isSurging = (timeAlive % surgeInterval) < surgeDuration
+
+		-- Simulated moving sweet spot center
+		local speed = isSurging and 4 or 2
+		local range = isSurging and 25 or 15
+		local baseCenter = 50 + math.sin(timeAlive * speed) * range
+
+		-- Dynamic Sweet Spot Bounds
+		local width = isSurging and 18 or 28
+		local sweetSpotMin = math.max(5, baseCenter - width / 2)
+		local sweetSpotMax = math.min(95, baseCenter + width / 2)
+
+		local isInSweetSpot = (tension >= sweetSpotMin and tension <= sweetSpotMax)
+
+		-- Progress calculation
+		if isInSweetSpot then
+			progress = math.clamp(progress + (pullRate * dt), 0, 100)
 		else
-			minigameProgress -= dt * 15
-			MinigameBar.BackgroundColor3 = Color3.fromRGB(80, 40, 40)
+			progress = math.max(0, progress - (10 * dt))
 		end
-		minigameProgress = math.clamp(minigameProgress, 0, minigameTargetProgress)
-		MinigameZone.BackgroundColor3 = Color3.lerp(THEME.Danger, THEME.Success, minigameProgress / minigameTargetProgress)
 
-		if minigameProgress >= minigameTargetProgress then
+		-- Render state on beautiful complete UI
+		FishingUI.UpdateMinigame(tension, sweetSpotMin, sweetSpotMax, isSurging, timeAlive, duration, isInSweetSpot)
+
+		-- Visual surge flash
+		if isSurging and (timeAlive % surgeInterval) < (dt * 2) then
+			FishingUI.FlashSurge()
+		end
+
+		-- VICTORY
+		if progress >= 100 then
 			minigameActive = false
-			MinigameFrame.Visible = false
-			if minigameConnection then
-				minigameConnection:Disconnect()
-				minigameConnection = nil
+			State.isMinigameActive = false
+			FishingUI.HideMinigame()
+
+			if minigameHeartbeat then minigameHeartbeat:Disconnect() minigameHeartbeat = nil end
+			if inputConn then inputConn:Disconnect() end
+
+			if State.currentRodModel then
+				pcall(function()
+					State.currentRodModel:StopReeling()
+					State.currentRodModel:PlayCatchAnimation(fishInfo)
+				end)
 			end
+
 			if Remotes.MinigameResult then
 				Remotes.MinigameResult:FireServer(true)
 			end
+
+			FishingUI.ShowResult(true, fishInfo)
+			stopFishing()
+		end
+
+		-- LOSS (timeout or line snap)
+		local lineSnapped = tension >= 100
+		local timeout = timeAlive >= duration
+
+		if lineSnapped or timeout then
+			minigameActive = false
 			State.isMinigameActive = false
+			FishingUI.HideMinigame()
+
+			if minigameHeartbeat then minigameHeartbeat:Disconnect() minigameHeartbeat = nil end
+			if inputConn then inputConn:Disconnect() end
+
+			if State.currentRodModel then
+				pcall(function()
+					State.currentRodModel:StopReeling()
+					State.currentRodModel:ResetCamera()
+				end)
+			end
+
+			if Remotes.MinigameResult then
+				Remotes.MinigameResult:FireServer(false)
+			end
+
+			FishingUI.ShowResult(false, fishInfo)
+			stopFishing()
+
+			if lineSnapped then
+				queueNotification("Qarmoq uzildi! (Line snapped!)", THEME.Danger, 3)
+			else
+				queueNotification("Baliq qochib ketdi! (Time's up!)", THEME.Danger, 3)
+			end
 		end
 	end)
-
-	-- Timeout
-	task.delay(duration or 10, function()
-		if not minigameActive then return end
-		minigameActive = false
-		MinigameFrame.Visible = false
-		if minigameConnection then
-			minigameConnection:Disconnect()
-			minigameConnection = nil
-		end
-		if Remotes.MinigameResult then
-			Remotes.MinigameResult:FireServer(false)
-		end
-		State.isMinigameActive = false
-		queueNotification("Baliq qochib ketti!", THEME.Danger, 2)
-	end)
 end
-
-local function onMinigameInput()
-	if not minigameActive then return end
-	-- SPACE bosilganda pointer tezligi o'zgaradi ("tormozlash" effekti)
-	minigamePointerSpeed = math.max(0.1, minigamePointerSpeed * 0.7)
-end
-
-UserInputService.InputBegan:Connect(function(input, gameProcessed)
-	if gameProcessed then return end
-	if input.KeyCode == Enum.KeyCode.Space or input.UserInputType == Enum.UserInputType.MouseButton1 then
-		onMinigameInput()
-	end
-end)
 
 -- ============================================================================
--- REMOTE EVENT HANDLERS
+-- REMOTE EVENT CONNECTORS
 -- ============================================================================
 if Remotes.StartMinigame then
-	Remotes.StartMinigame.OnClientEvent:Connect(function(zoneWidth, duration, difficulty)
-		startMinigame(zoneWidth, duration, difficulty)
+	Remotes.StartMinigame.OnClientEvent:Connect(function(fishInfo)
+		startMinigame(fishInfo)
 	end)
 end
 
 if Remotes.NotifyClient then
-	Remotes.NotifyClient.OnClientEvent:Connect(function(message, msgType)
-		local color = THEME.TextPrimary
-		if msgType == "success" then color = THEME.Success
-		elseif msgType == "error" then color = THEME.Danger
-		elseif msgType == "warning" then color = THEME.Warning
-		elseif msgType == "rare" then color = THEME.AccentPink
-		elseif msgType == "legendary" then color = THEME.AccentGold
-		end
-		queueNotification(tostring(message), color, 3.5)
+	Remotes.NotifyClient.OnClientEvent:Connect(function(data)
+		if type(data) ~= "table" then return end
+		FishingUI.Notify({
+			title = data.title or "BALIQCHILIK INFO",
+			message = data.message or "",
+			color = data.color or THEME.TextPrimary,
+			duration = data.duration or 3,
+		})
 	end)
 end
 
@@ -688,7 +660,8 @@ if Remotes.SyncData then
 	Remotes.SyncData.OnClientEvent:Connect(function(data)
 		if type(data) ~= "table" then return end
 		State.playerData = data
-		MoneyLabel.Text = "💰 " .. tostring(data.money or 0)
+		local coins = data.coins or data.money or 0
+		MoneyLabel.Text = "💰 " .. tostring(coins)
 		LevelLabel.Text = "Lv. " .. tostring(data.level or 1)
 		if data.equippedRod then
 			local rodInfo = RodData.GetByName(data.equippedRod)
@@ -696,11 +669,20 @@ if Remotes.SyncData then
 				RodLabel.Text = "🎣 " .. (rodInfo.displayName or rodInfo.name)
 			end
 		end
+
+		-- Sync with Open menus dynamically
+		FishingUI.SetInventoryData(data)
+		if Remotes.GetShopData then
+			task.spawn(function()
+				local shopData = Remotes.GetShopData:InvokeServer()
+				FishingUI.SetShopItems(shopData)
+			end)
+		end
 	end)
 end
 
 -- ============================================================================
--- DATA FETCHING
+-- DATA SYNCING LOOP
 -- ============================================================================
 local function refreshPlayerData()
 	if Remotes.GetPlayerData then
@@ -709,7 +691,8 @@ local function refreshPlayerData()
 		end)
 		if ok and type(data) == "table" then
 			State.playerData = data
-			MoneyLabel.Text = "💰 " .. tostring(data.money or 0)
+			local coins = data.coins or data.money or 0
+			MoneyLabel.Text = "💰 " .. tostring(coins)
 			LevelLabel.Text = "Lv. " .. tostring(data.level or 1)
 			if data.equippedRod then
 				local rodInfo = RodData.GetByName(data.equippedRod)
@@ -721,10 +704,10 @@ local function refreshPlayerData()
 	end
 end
 
--- Dastlabki ma'lumotlarni yuklash
+-- Init data load
 refreshPlayerData()
 
--- Har 10 sekundda yangilash
+-- Background sync every 10s
 task.spawn(function()
 	while true do
 		task.wait(10)
@@ -736,18 +719,15 @@ end)
 -- CHARACTER INITIALIZATION
 -- ============================================================================
 local function onCharacterAdded(character)
-	-- Avvalgi changalni tozalaymiz
 	if State.currentRodModel then
 		State.currentRodModel:Unequip()
 		State.currentRodModel = nil
 	end
 	State.currentRod = nil
 
-	-- Character to'liq yuklanguncha kutamiz
 	local hrp = character:WaitForChild("HumanoidRootPart", 5)
 	if not hrp then return end
 
-	-- Agar equipped rod bo'lsa, avtomatik kiyamiz
 	task.delay(1, function()
 		local rodInfo = detectCurrentRod()
 		if rodInfo then
@@ -762,7 +742,7 @@ end
 player.CharacterAdded:Connect(onCharacterAdded)
 
 -- ============================================================================
--- FISH BUTTON HANDLER
+-- ACTION INPUT HANDLERS
 -- ============================================================================
 FishButton.MouseButton1Click:Connect(function()
 	if State.isFishing then
@@ -772,11 +752,8 @@ FishButton.MouseButton1Click:Connect(function()
 	end
 end)
 
--- ============================================================================
--- KEYBOARD SHORTCUTS
--- ============================================================================
-UserInputService.InputBegan:Connect(function(input, gameProcessed)
-	if gameProcessed then return end
+UserInputService.InputBegan:Connect(function(input, processed)
+	if processed then return end
 	if input.KeyCode == Enum.KeyCode.F then
 		if State.isFishing then
 			stopFishing()
@@ -786,11 +763,5 @@ UserInputService.InputBegan:Connect(function(input, gameProcessed)
 	end
 end)
 
--- ============================================================================
--- INIT COMPLETE
--- ============================================================================
-print("[FishingClient_Fixed_v4] Yuklandi! Remotes:")
-for name, remote in pairs(Remotes) do
-	print("  - " .. name .. ": " .. (remote and "OK" or "YO'Q"))
-end
-queueNotification("🎣 Fishing Client v4 ishga tushdi!", THEME.Success, 3)
+print("[FishingClient] Fully Integrated v5 loaded successfully!")
+queueNotification("🎣 Baliqchilik tizimi v5 muvaffaqiyatli yuklandi!", THEME.Success, 3)
